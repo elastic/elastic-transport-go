@@ -669,6 +669,51 @@ func TestTransportPerform(t *testing.T) {
 	})
 }
 
+type failingSelectionPool struct {
+	mockConnectionPool
+	err error
+}
+
+func (p *failingSelectionPool) Next() (*Connection, error) {
+	return nil, p.err
+}
+
+func TestPerformWrapsPoolSelectionError(t *testing.T) {
+	cause := errors.New("selection failed")
+	poolErr := &url.Error{Op: "select", URL: "http://example.com", Err: cause}
+	client, err := NewClient(
+		WithConnectionPoolFunc(func([]*Connection, Selector) ConnectionPool {
+			return &failingSelectionPool{err: poolErr}
+		}),
+		WithTransport(&mockTransp{RoundTripFunc: func(*http.Request) (*http.Response, error) {
+			t.Fatal("unexpected HTTP request after pool failure")
+			return nil, nil
+		}}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Perform(req)
+	if res != nil || err == nil {
+		t.Fatalf("Perform() = (%v, %v), want no response and a pool error", res, err)
+	}
+	if got, want := err.Error(), "cannot get connection: "+poolErr.Error(); got != want {
+		t.Errorf("error message = %q, want %q", got, want)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("errors.Is(%v, %v) = false", err, cause)
+	}
+	var got *url.Error
+	if !errors.As(err, &got) || got != poolErr {
+		t.Errorf("errors.As(%v) = %v, want original pool error %v", err, got, poolErr)
+	}
+}
+
 func TestTransportPerformRetries(t *testing.T) {
 	t.Run("Retry request on network error and return the response", func(t *testing.T) {
 		var (
