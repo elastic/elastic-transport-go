@@ -425,7 +425,7 @@ func (c *Client) Perform(req *http.Request) (*http.Response, error) {
 			if c.logger != nil {
 				c.logRoundTrip(req, nil, err, time.Time{}, time.Duration(0))
 			}
-			return nil, fmt.Errorf("cannot get connection: %s", err)
+			return nil, fmt.Errorf("cannot get connection: %w", err)
 		}
 
 		// Update request
