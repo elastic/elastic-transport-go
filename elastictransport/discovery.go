@@ -69,6 +69,7 @@ func (c *Client) DiscoverNodesContext(ctx context.Context) error {
 
 	var conns []*Connection
 
+	seq := c.discoverySeq.Add(1)
 	nodes, err := c.getNodesInfo(ctx)
 	if err != nil {
 		if c.leveledLogger != nil {
@@ -127,8 +128,18 @@ func (c *Client) DiscoverNodesContext(ctx context.Context) error {
 		return nil
 	}
 
+	// Scheduled and manual discoveries can overlap. Only a newer successful
+	// pool update supersedes this response, not a failed or empty discovery.
+	if seq < c.appliedDiscovery {
+		return nil
+	}
+
 	if p, ok := c.pool.(UpdatableConnectionPool); ok {
-		return p.Update(conns)
+		if err := p.Update(conns); err != nil {
+			return err
+		}
+		c.appliedDiscovery = seq
+		return nil
 	}
 
 	if c.poolFunc != nil {
@@ -140,6 +151,7 @@ func (c *Client) DiscoverNodesContext(ctx context.Context) error {
 		}
 	}
 
+	c.appliedDiscovery = seq
 	if ls, ok := c.pool.(loggerSettable); ok {
 		ls.setLogger(c.leveledLogger)
 	}

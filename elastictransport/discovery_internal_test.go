@@ -610,6 +610,73 @@ func TestDiscoveryIPv6(t *testing.T) {
 	})
 }
 
+func TestDiscoverNodesContextOutOfOrder(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		second  string
+		wantURL string
+		multi   bool
+		wantErr error
+	}{
+		{"newer replacement wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", false, nil},
+		{"newer in-place update wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", true, nil},
+		{"empty result leaves earlier update eligible", `{"nodes":{}}`, "old:9200", false, nil},
+		{"failed discovery leaves earlier update eligible", `{"nodes":`, "old:9200", true, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			seeds := []*url.URL{{Scheme: "http", Host: "seed:9200"}}
+			if tt.multi {
+				seeds = append(seeds, &url.URL{Scheme: "http", Host: "seed2:9200"})
+			}
+			tp, err := New(Config{
+				URLs: seeds,
+				Transport: &mockTransp{RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+					body := tt.second
+					select {
+					case <-started:
+					default:
+						close(started)
+						select {
+						case <-release:
+						case <-req.Context().Done():
+							return nil, req.Context().Err()
+						}
+						body = `{"nodes":{"old":{"http":{"publish_address":"old:9200"}}}}`
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			first := make(chan error, 1)
+			go func() { first <- tp.DiscoverNodesContext(ctx) }()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			err = tp.DiscoverNodesContext(ctx)
+			close(release)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("second discovery: got %v, want %v", err, tt.wantErr)
+			}
+			if err := <-first; err != nil {
+				t.Fatal(err)
+			}
+			if urls := tp.snapshotPool().URLs(); len(urls) != 1 || urls[0].Host != tt.wantURL {
+				t.Fatalf("pool after overlapping discoveries: got %v, want %s", urls, tt.wantURL)
+			}
+		})
+	}
+}
+
 func TestDiscoverNodesContextLeavesPoolUntouchedOnEmptyDiscoveredSet(t *testing.T) {
 	makeResponse := func(body []byte) *http.Response {
 		return &http.Response{

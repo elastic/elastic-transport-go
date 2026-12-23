@@ -138,7 +138,10 @@ type Config struct {
 
 // Client represents the HTTP client.
 type Client struct {
-	poolMu sync.RWMutex // protects the pool pointer
+	poolMu sync.RWMutex // protects the pool pointer and appliedDiscovery
+
+	discoverySeq     atomic.Uint64
+	appliedDiscovery uint64
 
 	userAgent string
 
