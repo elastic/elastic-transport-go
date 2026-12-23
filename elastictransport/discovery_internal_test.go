@@ -616,10 +616,12 @@ func TestDiscoverNodesContextOutOfOrder(t *testing.T) {
 		second  string
 		wantURL string
 		multi   bool
+		wantErr error
 	}{
-		{"newer replacement wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", false},
-		{"newer in-place update wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", true},
-		{"empty result leaves earlier update eligible", `{"nodes":{}}`, "old:9200", false},
+		{"newer replacement wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", false, nil},
+		{"newer in-place update wins", `{"nodes":{"new":{"http":{"publish_address":"new:9200"}}}}`, "new:9200", true, nil},
+		{"empty result leaves earlier update eligible", `{"nodes":{}}`, "old:9200", false, nil},
+		{"failed discovery leaves earlier update eligible", `{"nodes":`, "old:9200", true, io.ErrUnexpectedEOF},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -662,8 +664,8 @@ func TestDiscoverNodesContextOutOfOrder(t *testing.T) {
 			}
 			err = tp.DiscoverNodesContext(ctx)
 			close(release)
-			if err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("second discovery: got %v, want %v", err, tt.wantErr)
 			}
 			if err := <-first; err != nil {
 				t.Fatal(err)
