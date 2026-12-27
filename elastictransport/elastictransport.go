@@ -410,7 +410,7 @@ func (c *Client) Perform(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	originalPath := req.URL.Path
+	originalPath, originalRawPath := req.URL.Path, req.URL.RawPath
 	for i := 0; i <= c.maxRetries; i++ {
 		var (
 			pool            ConnectionPool
@@ -523,7 +523,7 @@ func (c *Client) Perform(req *http.Request) (*http.Response, error) {
 
 		// Re-init the path of the request to its original state
 		// This will be re-enriched by the connection upon retry
-		req.URL.Path = originalPath
+		req.URL.Path, req.URL.RawPath = originalPath, originalRawPath
 	}
 
 	// TODO(karmi): Wrap error
@@ -571,6 +571,12 @@ func (c *Client) setReqURL(u *url.URL, req *http.Request) *http.Request {
 		b.WriteString(u.Path)
 		b.WriteString(req.URL.Path)
 		req.URL.Path = b.String()
+
+		// RawPath needs the same prefix, or it no longer matches Path and is
+		// ignored, which turns an escaped "%2F" back into a separator.
+		if req.URL.RawPath != "" {
+			req.URL.RawPath = u.EscapedPath() + req.URL.RawPath
+		}
 	}
 
 	return req
