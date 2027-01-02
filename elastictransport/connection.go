@@ -216,6 +216,7 @@ type statusConnectionPool struct {
 	logger  LeveledLogger
 	metrics *metrics
 
+	resurrectMu        sync.Mutex // Serializes new timer registration with Close.
 	resurrectWaitGroup sync.WaitGroup
 	closeC             chan struct{}
 	closeDone          uint32
@@ -317,6 +318,10 @@ func (cp *statusConnectionPool) OnSuccess(c *Connection) error {
 func (cp *statusConnectionPool) OnFailure(c *Connection) error {
 	cp.Lock()
 	defer cp.Unlock()
+
+	if cp.isClosed() {
+		return errors.New("connection pool is closed")
+	}
 
 	c.Lock()
 
@@ -448,7 +453,11 @@ func (cp *statusConnectionPool) Close(ctx context.Context) error {
 	}
 
 	if atomic.CompareAndSwapUint32(&cp.closeDone, 0, 1) {
+		// Stop admitting resurrection routines before waiting for them. Do not
+		// hold the pool lock while waiting: a timer may need it to finish.
+		cp.resurrectMu.Lock()
 		close(cp.closeC)
+		cp.resurrectMu.Unlock()
 
 		done := make(chan struct{})
 		go func() {
@@ -525,7 +534,15 @@ func (cp *statusConnectionPool) scheduleResurrect(c *Connection) {
 		)
 	}
 
+	// OnFailure may already be in progress when Close starts. Checking and
+	// registering under the same lock as Close prevents Add after Wait begins.
+	cp.resurrectMu.Lock()
+	if cp.isClosed() {
+		cp.resurrectMu.Unlock()
+		return
+	}
 	cp.resurrectWaitGroup.Add(1)
+	cp.resurrectMu.Unlock()
 	go func() {
 		defer cp.resurrectWaitGroup.Done()
 		timer := time.NewTimer(timeout)
