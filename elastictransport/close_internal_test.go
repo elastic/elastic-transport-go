@@ -138,3 +138,64 @@ func TestCloseConcurrent(t *testing.T) {
 	}
 	t.Logf("ok=%d closed=%d", okCount.Load(), closedCount.Load())
 }
+
+// A failure callback may arrive after Close has drained the resurrection
+// routines. It must not admit another timer or mutate the closed pool.
+func TestStatusPoolFailureAfterClose(t *testing.T) {
+	c1 := &Connection{URL: &url.URL{Scheme: "http", Host: "node1"}}
+	c2 := &Connection{URL: &url.URL{Scheme: "http", Host: "node2"}}
+	p, err := NewConnectionPool([]*Connection{c1, c2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := p.(*statusConnectionPool)
+	if err := pool.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.OnFailure(c1); err == nil {
+		t.Error("OnFailure admitted work after Close")
+	}
+	if c1.IsDead || c1.Failures != 0 || len(pool.live) != 2 || len(pool.dead) != 0 {
+		t.Error("OnFailure changed the closed pool")
+	}
+}
+
+// Exercise the public client's real error path without contacting a server.
+// A barrier keeps a Perform call in the transport while Close starts.
+func TestCloseConcurrentFailedPerform(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		failed := errors.New("synthetic transport failure")
+		client, err := New(Config{
+			URLs:         []*url.URL{{Scheme: "http", Host: "node1"}, {Scheme: "http", Host: "node2"}},
+			DisableRetry: true,
+			Transport: &mockTransp{RoundTripFunc: func(*http.Request) (*http.Response, error) {
+				close(entered)
+				<-release
+				return nil, failed
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		performed := make(chan error, 1)
+		go func() {
+			req, _ := http.NewRequest(http.MethodGet, "/", nil)
+			_, err := client.Perform(req)
+			performed <- err
+		}()
+		<-entered
+		closed := make(chan error, 1)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		go func() { closed <- client.Close(ctx) }()
+		close(release)
+		if err := <-performed; !errors.Is(err, failed) && !errors.Is(err, ErrClosed) {
+			t.Errorf("unexpected Perform error: %v", err)
+		}
+		if err := <-closed; err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		cancel()
+	}
+}
